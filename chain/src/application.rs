@@ -1,9 +1,9 @@
-use crate::indexer;
+use crate::{handoffs::Handoffs, indexer};
 use alto_types::{Block, Context, Scheme};
 use commonware_actor::Feedback;
 use commonware_consensus::{
     marshal::{ancestry::Ancestry, Update},
-    Application as ConsensusApplication, Heightable, Reporter,
+    Application as ConsensusApplication, Handoff, Heightable, Reporter,
 };
 use commonware_cryptography::{Digested, Digestible};
 use commonware_runtime::{Clock, Metrics, Spawner, Storage};
@@ -11,8 +11,8 @@ use commonware_utils::{Acknowledgement, SystemTimeExt};
 use futures::StreamExt;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use std::{
-    marker::PhantomData,
-    time::{Duration, SystemTime},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
 };
 use tracing::info;
 
@@ -23,22 +23,36 @@ use tracing::info;
 const MAX_BLOCK_TIMESTAMP_MS: u64 = 7_258_118_400_000;
 const MAX_FUTURE_SKEW_MS: u64 = 1_000;
 
+const LATENCY_BUCKETS: [f64; 17] = [
+    0.005, 0.01, 0.02, 0.05, 0.1, 0.125, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.75, 1.0, 2.0, 5.0,
+];
+
+#[derive(Clone)]
+struct Telemetry {
+    finality_latency: prometheus_client::metrics::histogram::Histogram,
+    block_time: prometheus_client::metrics::histogram::Histogram,
+    last_finalized: Arc<Mutex<Option<Instant>>>,
+    _registered: Arc<dyn core::any::Any + Send + Sync>,
+}
+
 #[derive(Clone)]
 pub struct Application<S: Scheme> {
     backfiller: Option<indexer::Producer>,
+    handoffs: Option<Handoffs<S>>,
+    telemetry: Option<Telemetry>,
     delay_ms: u64,
     block_size: usize,
-    _scheme: PhantomData<S>,
 }
 
 impl<S: Scheme> Application<S> {
     pub fn new(delay_ms: u64, block_size: u32) -> Self {
         Self {
             backfiller: None,
+            handoffs: None,
+            telemetry: None,
             delay_ms,
             block_size: usize::try_from(block_size)
                 .expect("configured block size is unsupported on this platform"),
-            _scheme: PhantomData,
         }
     }
 
@@ -46,24 +60,41 @@ impl<S: Scheme> Application<S> {
         self.backfiller = Some(backfiller);
         self
     }
-}
 
-impl<E, S> ConsensusApplication<E> for Application<S>
-where
-    E: Rng + Spawner + Metrics + Clock + Storage,
-    S: Scheme,
-{
-    type SigningScheme = S;
-    type Context = Context;
-    type Block = Block;
-    type Input = ();
+    pub(crate) fn with_handoffs(mut self, handoffs: Handoffs<S>) -> Self {
+        self.handoffs = Some(handoffs);
+        self
+    }
 
-    async fn propose(
-        &mut self,
-        (mut runtime_context, context): (E, Self::Context),
-        mut ancestry: impl Ancestry<Self::Block>,
-        _input: Self::Input,
-    ) -> Option<Digested<Self::Block>> {
+    pub(crate) fn with_metrics<M: Metrics>(mut self, metrics: &M) -> Self {
+        use prometheus_client::metrics::histogram::Histogram;
+        let finality_latency = Histogram::new(LATENCY_BUCKETS);
+        let block_time = Histogram::new(LATENCY_BUCKETS);
+        let reg_fin = metrics.register(
+            "finality_latency_seconds",
+            "Wall-clock finality latency from block timestamp to durable delivery",
+            finality_latency.clone(),
+        );
+        let reg_blk = metrics.register(
+            "block_time_seconds",
+            "Wall-clock interval between consecutive finalized blocks",
+            block_time.clone(),
+        );
+        self.telemetry = Some(Telemetry {
+            finality_latency,
+            block_time,
+            last_finalized: Arc::new(Mutex::new(None)),
+            _registered: Arc::new((reg_fin, reg_blk)),
+        });
+        self
+    }
+
+    async fn build<E: Rng + Clock>(
+        &self,
+        mut runtime_context: E,
+        context: Context,
+        mut ancestry: impl Ancestry<Block>,
+    ) -> Option<Digested<Block>> {
         let parent = ancestry.next().await?;
 
         // Pace each proposal from its parent's timestamp.
@@ -102,6 +133,48 @@ where
         );
         let digest = block.digest();
         Some(Digested::precomputed(block, digest))
+    }
+}
+
+impl<E, S> ConsensusApplication<E> for Application<S>
+where
+    E: Rng + Spawner + Metrics + Clock + Storage,
+    S: Scheme,
+{
+    type SigningScheme = S;
+    type Context = Context;
+    type Block = Block;
+    type Input = ();
+
+    async fn prepare(
+        &mut self,
+        (mut runtime_context, context): (E, Self::Context),
+        ancestry: impl Ancestry<Self::Block>,
+        _input: Self::Input,
+    ) -> Handoff<Digested<Self::Block>> {
+        if self
+            .handoffs
+            .as_ref()
+            .is_some_and(|handoffs| !handoffs.prepare(&context, &mut runtime_context))
+        {
+            return Handoff::Wait;
+        }
+        let Some(block) = self.build(runtime_context, context, ancestry).await else {
+            return Handoff::Wait;
+        };
+        if let Some(handoffs) = &self.handoffs {
+            handoffs.prepared(&block);
+        }
+        Handoff::Vote(block)
+    }
+
+    async fn propose(
+        &mut self,
+        (runtime_context, context): (E, Self::Context),
+        ancestry: impl Ancestry<Self::Block>,
+        _input: Self::Input,
+    ) -> Option<Digested<Self::Block>> {
+        self.build(runtime_context, context, ancestry).await
     }
 
     async fn verify(
@@ -151,6 +224,19 @@ impl<S: Scheme> Reporter for Application<S> {
 
     fn report(&mut self, activity: Self::Activity) -> Feedback {
         if let Update::Block(block, _) = &activity {
+            if let Some(telemetry) = &self.telemetry {
+                let now_ms = SystemTime::now().epoch_millis();
+                let latency_s = now_ms.saturating_sub(block.inner().timestamp) as f64 / 1_000.0;
+                telemetry.finality_latency.observe(latency_s);
+                let now = Instant::now();
+                let mut last = telemetry.last_finalized.lock().unwrap();
+                if let Some(prev) = *last {
+                    telemetry
+                        .block_time
+                        .observe(now.duration_since(prev).as_secs_f64());
+                }
+                *last = Some(now);
+            }
             info!(
                 height = %block.height(),
                 digest = ?block.digest(),

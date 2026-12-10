@@ -1,5 +1,6 @@
 use crate::{
     application::Application,
+    handoffs::Handoffs,
     indexer::{self, Client},
 };
 use alto_types::{Block, Finalization, PublicKey, Scheme, EPOCH, EPOCH_LENGTH};
@@ -44,7 +45,8 @@ use std::{
 use tracing::{error, info, warn};
 
 /// Reporter type for [simplex::Engine].
-type Reporter<E, C, CS> = Reporters<indexer::Pusher<E, C, CS>, Marshaled<E, CS>>;
+type Reporter<E, C, CS> =
+    Reporters<Handoffs<CS>, Reporters<Option<indexer::Pusher<E, C, CS>>, Marshaled<E, CS>>>;
 
 /// To better support peers near tip during network instability, we multiply
 /// the consensus activity timeout by this factor.
@@ -57,7 +59,7 @@ const FREEZER_TABLE_RESIZE_CHUNK_SIZE: u32 = 2u32.pow(16); // 3MB
 const FREEZER_JOURNAL_TARGET_SIZE: u64 = 1024 * 1024 * 1024; // 1GB
 const FREEZER_JOURNAL_COMPRESSION: Option<u8> = Some(3);
 const REPLAY_BUFFER: NonZero<usize> = NZUsize!(8 * 1024 * 1024); // 8MB
-const WRITE_BUFFER: NonZero<usize> = NZUsize!(1024 * 1024); // 1MB
+const WRITE_BUFFER: NonZero<usize> = NZUsize!(64 * 1024); // 64KB
 const PAGE_CACHE_PHYSICAL_PAGE_SIZE: u32 = 4_096;
 const PAGE_CACHE_PAGE_SIZE: NonZero<u16> = page_size(PAGE_CACHE_PHYSICAL_PAGE_SIZE);
 const PAGE_CACHE_CAPACITY: NonZero<usize> = NZUsize!(8_192); // 32MB
@@ -314,7 +316,11 @@ where
         // Create the application and, when an indexer is configured, a backfill
         // queue of finalized digests so block uploads can resume after
         // restarts.
-        let mut app = Application::new(proposal_delay_ms, cfg.block_size);
+        let handoffs = Handoffs::new(&scheme, cfg.elector.clone());
+        let app_ctx = context.child("application");
+        let mut app = Application::new(proposal_delay_ms, cfg.block_size)
+            .with_handoffs(handoffs.clone())
+            .with_metrics(&app_ctx);
         let (pusher, consumer) = if let Some(indexer) = cfg.indexer {
             let queue = queue::Queue::init(
                 context.child("queue"),
@@ -354,7 +360,8 @@ where
         );
 
         // Create the reporter.
-        let reporter: Reporter<E, C, CS> = (pusher, Some(marshaled.clone())).into();
+        let reporter: Reporter<E, C, CS> =
+            (handoffs, Reporters::from((pusher, marshaled.clone()))).into();
 
         // Create the consensus engine
         let consensus = Consensus::new(

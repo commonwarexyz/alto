@@ -9,6 +9,7 @@ use std::{
 
 pub mod application;
 pub mod engine;
+mod handoffs;
 pub mod indexer;
 #[cfg(test)]
 mod simulation;
