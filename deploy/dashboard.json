@@ -230,7 +230,7 @@
                 "type": "prometheus",
                 "uid": "PBFA97CFB590B2093"
             },
-            "description": "Reciprocal of the fleet-average contiguous block rate. This is a throughput interval, not proposal verification or finalization latency.",
+            "description": "Seconds per finalized block, based on the average contiguous block rate across selected validators. Negative rates are excluded. The panel shows no sample when the average rate is zero.",
             "fieldConfig": {
                 "defaults": {
                     "color": {
@@ -315,26 +315,15 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "disableTextWrap": false,
-                    "editorMode": "builder",
-                    "expr": "avg(deriv(engine_marshal_processed_height{deployer_name=~\"$Validator\", deployer_region=~\"$Region\"}[1m]))",
+                    "editorMode": "code",
+                    "expr": "1 / (avg(deriv(engine_marshal_processed_height{deployer_name=~\"$Validator\", deployer_region=~\"$Region\"}[1m]) >= 0) > 0)",
                     "fullMetaSearch": false,
-                    "hide": true,
+                    "hide": false,
                     "includeNullMetadata": true,
-                    "legendFormat": "{{deployer_name}} ({{deployer_ip}})",
+                    "legendFormat": "Block interval",
                     "range": true,
                     "refId": "A",
                     "useBackend": false
-                },
-                {
-                    "datasource": {
-                        "name": "Expression",
-                        "type": "__expr__",
-                        "uid": "__expr__"
-                    },
-                    "expression": "1/$A",
-                    "hide": false,
-                    "refId": "Interval",
-                    "type": "math"
                 }
             ],
             "title": "Finalized Block Interval",
