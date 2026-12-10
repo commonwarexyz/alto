@@ -1,7 +1,7 @@
 use alto_types::Block;
-use bytes::{Buf, BufMut};
-use commonware_codec::{self, FixedSize, Read, Write};
-use commonware_cryptography::{sha256::Digest, Digestible};
+use bytes::BufMut;
+use commonware_codec::{self, Buf, FixedSize, Read, Write};
+use commonware_cryptography::{blake3::Digest, Digestible};
 use commonware_utils::{sync::Mutex, PrioritySet};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -175,22 +175,22 @@ pub type SharedState = Arc<Mutex<State>>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alto_types::{Context, EPOCH};
+    use alto_types::{Context, PrivateKey, EPOCH};
     use bytes::Bytes;
     use commonware_consensus::types::{Height, Round, View};
-    use commonware_cryptography::{ed25519, Digestible, Hasher, Sha256, Signer};
+    use commonware_cryptography::{Blake3, Digestible, Hasher, Signer};
 
     fn test_block(view: u64, height: u64, label: &[u8]) -> Block {
         Block::new(
             Context {
                 round: Round::new(EPOCH, View::new(view)),
-                leader: ed25519::PrivateKey::from_seed(view).public_key(),
+                leader: PrivateKey::from_seed(view).public_key(),
                 parent: (
                     View::new(view.saturating_sub(1)),
-                    Sha256::hash(&[format!("parent-{view}").as_bytes()]),
+                    Blake3::hash(&[format!("parent-{view}").as_bytes()]),
                 ),
             },
-            Sha256::hash(&[label]),
+            Blake3::hash(&[label]),
             Height::new(height),
             height,
             Bytes::new(),
@@ -214,9 +214,9 @@ mod tests {
     fn test_upload_state_prunes_only_after_queue_floor_progress() {
         let mut uploads = State::new();
 
-        let digest_10 = Sha256::hash(&[b"view-10"]);
-        let digest_11 = Sha256::hash(&[b"view-11"]);
-        let digest_12 = Sha256::hash(&[b"view-12"]);
+        let digest_10 = Blake3::hash(&[b"view-10"]);
+        let digest_11 = Blake3::hash(&[b"view-11"]);
+        let digest_12 = Blake3::hash(&[b"view-12"]);
 
         uploads.mark_uploaded(digest_11, 11);
         uploads.mark_uploaded(digest_12, 12);

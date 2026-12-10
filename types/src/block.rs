@@ -1,18 +1,17 @@
 use crate::{
-    consensus::{Context, Finalization, Notarization, Scheme},
+    consensus::{Context, Finalization, Notarization, PublicKey, Scheme},
     EPOCH,
 };
-use bytes::{Buf, BufMut, Bytes};
+use bytes::{BufMut, Bytes};
 use commonware_codec::{
-    varint::UInt, BufsMut, Encode, EncodeSize, Error, RangeCfg, Read, ReadExt, Write,
+    varint::UInt, Buf, BufsMut, Copying, Encode, EncodeSize, Error, FixedSize, RangeCfg, Read,
+    ReadExt, Write,
 };
 use commonware_consensus::{
     types::{Height, Round, View},
     CertifiableBlock, Heightable,
 };
-use commonware_cryptography::{
-    ed25519, sha256::Digest, Digest as _, Digestible, Hasher, Sha256, Signer,
-};
+use commonware_cryptography::{blake3::Digest, Blake3, Digest as _, Digestible, Hasher};
 use commonware_parallel::Strategy;
 use commonware_utils::sys_rng;
 
@@ -43,14 +42,17 @@ pub struct Block {
 impl Block {
     /// The fixed genesis block shared by validators and followers.
     pub fn genesis() -> Self {
+        // No validator proposes genesis, so its leader is the all-zero key.
+        let leader = PublicKey::read(&mut Copying(&[0u8; PublicKey::SIZE][..]))
+            .expect("every byte string of the key size decodes");
         let context = Context {
             round: Round::new(EPOCH, View::zero()),
-            leader: ed25519::PrivateKey::from_seed(0).public_key(),
+            leader,
             parent: (View::zero(), Digest::EMPTY),
         };
         Self::new(
             context,
-            Sha256::hash(&[GENESIS]),
+            Blake3::hash(&[GENESIS]),
             Height::zero(),
             0,
             Bytes::new(),
@@ -64,7 +66,7 @@ impl Block {
         timestamp: u64,
         data: &[u8],
     ) -> Digest {
-        let mut hasher = Sha256::default();
+        let mut hasher = Blake3::default();
         hasher
             .update(&context.encode())
             .update(parent)
@@ -220,7 +222,8 @@ impl<S: Scheme> Read for Notarized<S> {
     type Cfg = RangeCfg<usize>;
 
     fn read_cfg(buf: &mut impl Buf, cfg: &Self::Cfg) -> Result<Self, Error> {
-        let proof = Notarization::<S>::read(buf)?;
+        // Verification checks the certificate's signers against the participant set.
+        let proof = Notarization::<S>::read_cfg(buf, &S::certificate_codec_config_unbounded())?;
         let block = Block::read_cfg(buf, cfg)?;
 
         // Ensure the proof is for the block
@@ -285,7 +288,8 @@ impl<S: Scheme> Read for Finalized<S> {
     type Cfg = RangeCfg<usize>;
 
     fn read_cfg(buf: &mut impl Buf, cfg: &Self::Cfg) -> Result<Self, Error> {
-        let proof = Finalization::<S>::read(buf)?;
+        // Verification checks the certificate's signers against the participant set.
+        let proof = Finalization::<S>::read_cfg(buf, &S::certificate_codec_config_unbounded())?;
         let block = Block::read_cfg(buf, cfg)?;
 
         // Ensure the proof is for the block

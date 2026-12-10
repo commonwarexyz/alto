@@ -2,12 +2,12 @@ use crate::{
     application::Application,
     indexer::{self, Client},
 };
-use alto_types::{Activity, Block, Finalization, Scheme, EPOCH, EPOCH_LENGTH};
+use alto_types::{Block, Finalization, PublicKey, Scheme, EPOCH, EPOCH_LENGTH};
 use commonware_broadcast::buffered;
 use commonware_consensus::{
     marshal::{
         self,
-        core::{Actor as MarshalActor, Mailbox as MarshalMailbox},
+        core::Actor as MarshalActor,
         resolver::handler,
         standard::{Deferred, Standard},
     },
@@ -20,32 +20,31 @@ use commonware_consensus::{
     Reporters,
 };
 use commonware_cryptography::{
+    blake3::{Blake3, Digest},
     certificate::ConstantProvider,
-    ed25519::PublicKey,
-    sha256::{Digest, Sha256},
-    Digestible as _,
+    Digested, Digestible as _,
 };
 use commonware_p2p::{Blocker, Provider, Receiver, Sender};
 use commonware_parallel::Strategy;
 use commonware_resolver::TargetedResolver;
 use commonware_runtime::{
     buffer::paged::{page_size, CacheRef},
-    spawn_cell, BufferPooler, Clock, ContextCell, Handle, Metrics, Spawner, Storage,
+    spawn_cell, Clock, ContextCell, Handle, Metrics, Spawner, Storage,
 };
 use commonware_storage::{archive::immutable, queue};
-use commonware_utils::{NZUsize, NZU64};
+use commonware_utils::{NZUsize, NonZeroDuration, NZU64};
 use futures::future::try_join_all;
 use governor::clock::Clock as GClock;
 use rand::{CryptoRng, Rng};
 use std::{
     num::{NonZero, NonZeroUsize},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tracing::{error, info, warn};
 
 /// Reporter type for [simplex::Engine].
-type Reporter<E, C, CS> =
-    Reporters<Activity<CS>, Option<indexer::Pusher<E, C, CS>>, MarshalMailbox<CS, Standard<Block>>>;
+type Reporter<E, C, CS> = Reporters<indexer::Pusher<E, C, CS>, Marshaled<E, CS>>;
 
 /// To better support peers near tip during network instability, we multiply
 /// the consensus activity timeout by this factor.
@@ -64,13 +63,19 @@ const PAGE_CACHE_PAGE_SIZE: NonZero<u16> = page_size(PAGE_CACHE_PHYSICAL_PAGE_SI
 const PAGE_CACHE_CAPACITY: NonZero<usize> = NZUsize!(8_192); // 32MB
 const MAX_REPAIR: NonZero<usize> = NZUsize!(20);
 const MAX_PENDING_ACKS: NonZero<usize> = NZUsize!(16);
+const FETCH_RETRY_DELAY: Duration = Duration::from_millis(100);
 const STABLE_LEADER_STALL_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// Round-robin leader election used with native standard certificates.
-pub type StableElector = RoundRobin<Sha256>;
+/// Round-robin leader election used for both rotating and stable leaders.
+pub type Elector = RoundRobin<Blake3>;
+
+/// Builds rotating leader election: a new round-robin leader for every view.
+pub fn rotating_elector() -> Elector {
+    RoundRobin::default()
+}
 
 /// Builds stable leader election with a bounded optimistic view window.
-pub fn stable_elector(term_length: NonZero<u32>, optimistic_views: u64) -> StableElector {
+pub fn stable_elector(term_length: NonZero<u32>, optimistic_views: u64) -> Elector {
     RoundRobin::default().with_term(
         TermLength::new(term_length),
         STABLE_LEADER_STALL_TIMEOUT,
@@ -104,7 +109,7 @@ pub struct Config<
     pub leader_timeout: Duration,
     pub certification_timeout: Duration,
     pub nullify_retry: Duration,
-    pub fetch_timeout: Duration,
+    pub fetch_timeout: NonZeroDuration,
     pub activity_timeout: ViewDelta,
     pub skip_timeout: Duration,
     pub backfiller_max_active: NonZeroUsize,
@@ -121,7 +126,7 @@ type Marshaled<E, CS> = Deferred<E, CS, Application<CS>, Block, FixedEpocher>;
 #[allow(clippy::type_complexity)]
 pub struct Engine<E, B, P, S, C, CS, L>
 where
-    E: BufferPooler + Clock + GClock + Rng + CryptoRng + Spawner + Storage + Metrics,
+    E: Clock + GClock + Rng + CryptoRng + Spawner + Storage + Metrics,
     B: Blocker<PublicKey = PublicKey>,
     P: Provider<PublicKey = PublicKey>,
     S: Strategy,
@@ -131,18 +136,18 @@ where
 {
     context: ContextCell<E>,
 
-    buffer: buffered::Engine<E, PublicKey, Block, P>,
+    buffer: buffered::Engine<E, PublicKey, Block, P, B, S>,
     buffer_mailbox: buffered::Mailbox<PublicKey, Block>,
     marshal: MarshalActor<
         E,
         Standard<Block>,
         ConstantProvider<CS, Epoch>,
         immutable::Archive<E, Digest, Finalization<CS>>,
-        immutable::Archive<E, Digest, Block>,
+        immutable::Archive<E, Digest, Arc<Block>>,
         FixedEpocher,
         S,
     >,
-    marshaled: Marshaled<E, CS>,
+    application: Application<CS>,
 
     consensus:
         Consensus<E, CS, L, B, Digest, Marshaled<E, CS>, Marshaled<E, CS>, Reporter<E, C, CS>, S>,
@@ -152,7 +157,7 @@ where
 
 impl<E, B, P, S, C, CS, L> Engine<E, B, P, S, C, CS, L>
 where
-    E: BufferPooler + Clock + GClock + Rng + CryptoRng + Spawner + Storage + Metrics,
+    E: Clock + GClock + Rng + CryptoRng + Spawner + Storage + Metrics,
     B: Blocker<PublicKey = PublicKey>,
     P: Provider<PublicKey = PublicKey>,
     S: Strategy,
@@ -183,11 +188,13 @@ where
                 priority: true,
                 codec_config: Block::codec_config(cfg.block_size),
                 peer_provider: cfg.provider,
+                blocker: cfg.blocker.clone(),
+                strategy: cfg.strategy.clone(),
             },
         );
 
         // Create the page cache
-        let page_cache = CacheRef::from_pooler(&context, PAGE_CACHE_PAGE_SIZE, PAGE_CACHE_CAPACITY);
+        let page_cache = CacheRef::new(PAGE_CACHE_PAGE_SIZE, PAGE_CACHE_CAPACITY);
 
         // Validators retain all finalized history, so both archives are immutable: they never
         // prune and keep their key index on disk rather than in memory.
@@ -290,7 +297,7 @@ where
                         .get()
                         .saturating_mul(SYNCER_ACTIVITY_TIMEOUT_MULTIPLIER),
                 ),
-                start: marshal::Start::Genesis(genesis),
+                start: marshal::Start::Genesis(Digested::precomputed(genesis, genesis_digest)),
                 prunable_items_per_section: PRUNABLE_ITEMS_PER_SECTION,
                 replay_buffer: REPLAY_BUFFER,
                 key_write_buffer: WRITE_BUFFER,
@@ -309,7 +316,7 @@ where
         // restarts.
         let mut app = Application::new(proposal_delay_ms, cfg.block_size);
         let (pusher, consumer) = if let Some(indexer) = cfg.indexer {
-            let queue = queue::shared::init(
+            let queue = queue::Queue::init(
                 context.child("queue"),
                 queue::Config {
                     partition: format!("{}-finalized-queue", cfg.partition_prefix),
@@ -341,13 +348,13 @@ where
         // Wrap the application in marshal
         let marshaled = Marshaled::<E, CS>::new(
             context.child("marshaled"),
-            app,
+            app.clone(),
             marshal_mailbox.clone(),
             epocher,
         );
 
         // Create the reporter.
-        let reporter: Reporter<E, C, CS> = (pusher, marshal_mailbox.clone()).into();
+        let reporter: Reporter<E, C, CS> = (pusher, Some(marshaled.clone())).into();
 
         // Create the consensus engine
         let consensus = Consensus::new(
@@ -366,6 +373,7 @@ where
                 certification_timeout: cfg.certification_timeout,
                 timeout_retry: cfg.nullify_retry,
                 fetch_timeout: cfg.fetch_timeout,
+                fetch_retry_delay: FETCH_RETRY_DELAY,
                 view_retention: cfg.activity_timeout,
                 skip: simplex::SkipPolicy::Enabled {
                     timeout: cfg.skip_timeout,
@@ -388,7 +396,7 @@ where
             buffer,
             buffer_mailbox,
             marshal,
-            marshaled,
+            application: app,
             consensus,
 
             consumer,
@@ -464,7 +472,7 @@ where
         // Start marshal
         let marshal_handle = self
             .marshal
-            .start(self.marshaled, self.buffer_mailbox, marshal);
+            .start(self.application, self.buffer_mailbox, marshal);
 
         // Start draining queued block uploads before consensus so recovered work
         // resumes immediately on startup.
@@ -492,23 +500,38 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alto_types::{StandardScheme, NAMESPACE};
-    use commonware_consensus::simplex::scheme::bls12381_threshold::standard;
-    use commonware_cryptography::{
-        bls12381::primitives::variant::MinSig,
-        certificate::{mocks::Fixture, Scheme as _},
-    };
-    use commonware_utils::NZU32;
-    use rand::{rngs::StdRng, SeedableRng};
+    use alto_types::PrivateKey;
+    use commonware_consensus::types::{Round, View};
+    use commonware_cryptography::Signer;
+    use commonware_utils::{ordered::Set, NZU32};
+
+    #[test]
+    fn rotating_elector_changes_leader_every_view() {
+        let participants =
+            Set::from_iter_dedup((0..4).map(|seed| PrivateKey::from_seed(seed).public_key()));
+        let rotating = elector::Config::<alto_types::ConsensusScheme>::build(
+            rotating_elector(),
+            &participants,
+        );
+        let terms = elector::Elector::terms(&rotating);
+        assert_eq!(terms.length(), TermLength::ONE);
+        assert_eq!(terms.stall_timeout(), None);
+        assert_eq!(terms.optimistic_views(), ViewDelta::zero());
+        for view in 1..16 {
+            let leader =
+                |view| elector::Elector::elect(&rotating, Round::new(EPOCH, View::new(view)), ());
+            assert_ne!(leader(view), leader(view + 1));
+        }
+    }
 
     #[test]
     fn stable_elector_configures_terms() {
         let term_length = NZU32!(9);
-        let Fixture { schemes, .. } =
-            standard::fixture::<MinSig, _>(&mut StdRng::seed_from_u64(1), NAMESPACE, 4);
-        let stable = elector::Config::<StandardScheme>::build(
+        let participants =
+            Set::from_iter_dedup((0..4).map(|seed| PrivateKey::from_seed(seed).public_key()));
+        let stable = elector::Config::<alto_types::ConsensusScheme>::build(
             stable_elector(term_length, 37),
-            schemes[0].participants(),
+            &participants,
         );
         let terms = elector::Elector::terms(&stable);
         assert_eq!(terms.length(), TermLength::new(term_length));

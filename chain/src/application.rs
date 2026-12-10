@@ -5,7 +5,7 @@ use commonware_consensus::{
     marshal::{ancestry::Ancestry, Update},
     Application as ConsensusApplication, Heightable, Reporter,
 };
-use commonware_cryptography::Digestible;
+use commonware_cryptography::{Digested, Digestible};
 use commonware_runtime::{Clock, Metrics, Spawner, Storage};
 use commonware_utils::{Acknowledgement, SystemTimeExt};
 use futures::StreamExt;
@@ -63,11 +63,12 @@ where
         (mut runtime_context, context): (E, Self::Context),
         mut ancestry: impl Ancestry<Self::Block>,
         _input: Self::Input,
-    ) -> Option<Self::Block> {
+    ) -> Option<Digested<Self::Block>> {
         let parent = ancestry.next().await?;
 
         // Pace each proposal from its parent's timestamp.
         let min_timestamp = parent
+            .inner()
             .timestamp
             .checked_add(self.delay_ms)
             .expect("parent timestamp overflowed");
@@ -92,13 +93,15 @@ where
             StdRng::from_rng(&mut runtime_context).fill_bytes(&mut data);
         }
 
-        Some(Block::new(
+        let block = Block::new(
             context,
             parent.digest(),
-            parent.height.next(),
+            parent.height().next(),
             current,
             data.into(),
-        ))
+        );
+        let digest = block.digest();
+        Some(Digested::precomputed(block, digest))
     }
 
     async fn verify(
@@ -112,6 +115,7 @@ where
         let Some(parent) = ancestry.next().await else {
             return false;
         };
+        let (block, parent) = (block.inner(), parent.inner());
 
         // Block size is a consensus rule, so every proposal must match the local configuration.
         if block.data.len() != self.block_size {
@@ -150,7 +154,7 @@ impl<S: Scheme> Reporter for Application<S> {
             info!(
                 height = %block.height(),
                 digest = ?block.digest(),
-                timestamp = block.timestamp,
+                timestamp = block.inner().timestamp,
                 "finalized block"
             );
         }
@@ -169,46 +173,51 @@ impl<S: Scheme> Reporter for Application<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alto_types::{VrfScheme, EPOCH};
+    use alto_types::{mocks, ConsensusScheme, EPOCH};
     use bytes::Bytes;
     use commonware_consensus::{
         marshal::ancestry,
         types::{Height, Round, View},
     };
-    use commonware_cryptography::{ed25519, sha256, Digest as _, Hasher, Sha256, Signer};
+    use commonware_cryptography::{blake3, Blake3, Digest as _, Hasher, Signer};
     use commonware_runtime::{deterministic, Runner as _, Supervisor as _};
-    use std::sync::Arc;
 
     const DELAY_MS: u64 = 10;
 
-    fn test_context(view: u64, parent: (View, sha256::Digest)) -> Context {
+    fn test_context(view: u64, parent: (View, blake3::Digest)) -> Context {
         Context {
             round: Round::new(EPOCH, View::new(view)),
-            leader: ed25519::PrivateKey::from_seed(view).public_key(),
+            leader: mocks::private_key(view).public_key(),
             parent,
         }
     }
 
+    fn digested(block: &Block) -> Digested<Block> {
+        Digested::precomputed(block.clone(), block.digest())
+    }
+
     async fn verify_block(
         context: deterministic::Context,
-        application: &mut Application<VrfScheme>,
+        application: &mut Application<ConsensusScheme>,
         block: &Block,
         parent: &Block,
     ) -> bool {
-        let ancestry = ancestry::from_iter([Arc::new(block.clone()), Arc::new(parent.clone())]);
+        let ancestry = ancestry::from_iter([digested(block), digested(parent)]);
         ConsensusApplication::verify(application, (context, block.context.clone()), ancestry).await
     }
 
     async fn propose_child(
         context: deterministic::Context,
-        application: &mut Application<VrfScheme>,
+        application: &mut Application<ConsensusScheme>,
         child_context: Context,
         parent: &Block,
     ) -> Block {
-        let ancestry = ancestry::from_iter([Arc::new(parent.clone())]);
+        let ancestry = ancestry::from_iter([digested(parent)]);
         ConsensusApplication::propose(application, (context, child_context), ancestry, ())
             .await
             .expect("expected proposal")
+            .inner()
+            .clone()
     }
 
     #[test]
@@ -219,8 +228,8 @@ mod tests {
 
             let now = context.current().epoch_millis();
             let parent = Block::new(
-                test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                Sha256::hash(&[b"genesis"]),
+                test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                Blake3::hash(&[b"genesis"]),
                 Height::new(1),
                 now,
                 Bytes::new(),
@@ -253,8 +262,8 @@ mod tests {
         runner.start(|context| async move {
             let now = context.current().epoch_millis();
             let parent = Block::new(
-                test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                Sha256::hash(&[b"genesis"]),
+                test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                Blake3::hash(&[b"genesis"]),
                 Height::new(1),
                 now + 1,
                 Bytes::new(),
@@ -292,8 +301,8 @@ mod tests {
 
             let now = context.current().epoch_millis();
             let parent = Block::new(
-                test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                Sha256::hash(&[b"genesis"]),
+                test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                Blake3::hash(&[b"genesis"]),
                 Height::new(1),
                 now,
                 Bytes::new(),
@@ -333,8 +342,8 @@ mod tests {
             context.sleep(Duration::from_millis(10)).await;
             let now = context.current().epoch_millis();
             let parent = Block::new(
-                test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                Sha256::hash(&[b"genesis"]),
+                test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                Blake3::hash(&[b"genesis"]),
                 Height::new(1),
                 now - 1,
                 Bytes::new(),
@@ -363,8 +372,8 @@ mod tests {
 
             let now = context.current().epoch_millis();
             let parent = Block::new(
-                test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                Sha256::hash(&[b"genesis"]),
+                test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                Blake3::hash(&[b"genesis"]),
                 Height::new(1),
                 now + 5_000,
                 Bytes::new(),
@@ -395,8 +404,8 @@ mod tests {
                 context.sleep(Duration::from_millis(10)).await;
                 let now = context.current().epoch_millis();
                 let parent = Block::new(
-                    test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                    Sha256::hash(&[b"genesis"]),
+                    test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                    Blake3::hash(&[b"genesis"]),
                     Height::new(1),
                     parent_timestamp,
                     Bytes::new(),
@@ -435,8 +444,8 @@ mod tests {
 
             let now = context.current().epoch_millis();
             let parent = Block::new(
-                test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                Sha256::hash(&[b"genesis"]),
+                test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                Blake3::hash(&[b"genesis"]),
                 Height::new(1),
                 now,
                 Bytes::new(),
@@ -462,8 +471,8 @@ mod tests {
 
             let now = context.current().epoch_millis();
             let parent = Block::new(
-                test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                Sha256::hash(&[b"genesis"]),
+                test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                Blake3::hash(&[b"genesis"]),
                 Height::new(1),
                 now,
                 Bytes::new(),
@@ -493,8 +502,8 @@ mod tests {
 
             // Adding the proposal delay to a parent at the timestamp limit exceeds that limit.
             let parent = Block::new(
-                test_context(1, (View::zero(), sha256::Digest::EMPTY)),
-                Sha256::hash(&[b"genesis"]),
+                test_context(1, (View::zero(), blake3::Digest::EMPTY)),
+                Blake3::hash(&[b"genesis"]),
                 Height::new(1),
                 MAX_BLOCK_TIMESTAMP_MS,
                 Bytes::new(),

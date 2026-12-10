@@ -1,209 +1,130 @@
-use commonware_codec::Read;
+use crate::NAMESPACE;
 use commonware_consensus::simplex::{
-    elector::{Random, RandomVersion},
-    scheme::{
-        bls12381_threshold::{standard, vrf},
-        Scheme as SimplexScheme,
-    },
+    scheme::{wots_c, Namespace, Scheme as SimplexScheme},
     types::{
         Activity as CActivity, Context as CContext, Finalization as CFinalization,
         Notarization as CNotarization,
     },
 };
-use commonware_cryptography::{
-    bls12381::primitives::variant::{MinSig, Variant},
-    certificate::Verifier as CertificateVerifier,
-    ed25519,
-    sha256::{Digest, Sha256},
+use commonware_cryptography::{blake3::Digest, certificate::Verifier as CertificateVerifier};
+use commonware_cryptography_slh_dsa::SlhDsaBlake3_128s;
+use commonware_cryptography_wots_c::{
+    consensus::{Epoch2p16Roots64, EpochConfig, EpochRegistration, EpochRoots, EpochTree},
+    Label, WotsCBlake3W256, LABEL_LEN, SEED_LEN,
 };
-use serde::{Deserialize, Serialize};
+use commonware_utils::{ordered::BiMap, union_unique};
 
-/// Threshold certificates with one vote signature for stable leaders.
-pub type StandardScheme = standard::Scheme<PublicKey, MinSig>;
+/// WOTS+C parameters of consensus votes: BLAKE3 chains with `w = 256` (272-byte signatures).
+pub type ConsensusVariant = WotsCBlake3W256;
 
-/// Threshold certificates with vote and seed signatures for rotating leaders.
-pub type VrfScheme = vrf::Scheme<PublicKey, MinSig>;
+/// Geometry of each validator's vote tree: 65,536 views split across 64 Merkle roots.
+pub type ConsensusEpoch = Epoch2p16Roots64;
 
-/// Certificate-seeded leader election used with [VrfScheme].
-pub type RotatingElector = Random<Sha256>;
-
-/// Leader election configuration for rotating leaders.
+/// Consensus WOTS+C votes and certificates.
 ///
-/// Validators and explorers must use the same seed-to-leader mapping. [RandomVersion::V1]
-/// hashes the seed signature before selecting a leader. Changing this configuration requires
-/// a fresh network deployment.
-pub const ROTATING_ELECTOR: RotatingElector = Random::new(RandomVersion::V1);
+/// Each validator signs votes with one-time WOTS+C keys committed by its registered [Roots].
+/// Its SLH-DSA identity key signs only the [Registration] of those roots.
+pub type ConsensusScheme = wots_c::Scheme<PublicKey, ConsensusVariant, ConsensusEpoch>;
 
-/// Certificate construction used by a consensus network.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CertificateMode {
-    /// One threshold signature over each vote.
-    Standard,
-    /// Vote and round-seed threshold signatures for certificate-seeded rotating leaders.
-    Vrf,
+/// A validator's published vote tree roots for [crate::EPOCH].
+pub type Roots = EpochRoots<ConsensusVariant, ConsensusEpoch>;
+
+/// A validator's [Roots], signed by its identity key under [registration_namespace].
+pub type Registration = EpochRegistration<PublicKey, ConsensusVariant, ConsensusEpoch>;
+
+/// A validator's secret vote tree.
+pub type Tree = EpochTree<ConsensusVariant, ConsensusEpoch>;
+
+/// First view covered by every validator's vote tree.
+pub const FIRST_VIEW: u64 = 0;
+
+/// Last view any validator can vote in. A network stalls once it reaches the next view.
+pub const LAST_VIEW: u64 = FIRST_VIEW + ConsensusEpoch::VIEWS as u64 - 1;
+
+/// Length of an encoded [TreeSeed].
+pub const TREE_SEED_LEN: usize = SEED_LEN + LABEL_LEN;
+
+/// Secret from which a validator rebuilds its vote [Tree]: the WOTS+C seed and the tree label.
+#[derive(Clone)]
+pub struct TreeSeed {
+    pub seed: [u8; SEED_LEN],
+    pub label: Label,
 }
 
-impl CertificateMode {
-    /// Every mode, in the order offered on the command line.
-    pub const ALL: [Self; 2] = [Self::Standard, Self::Vrf];
+impl TreeSeed {
+    /// Samples a fresh tree seed.
+    pub fn random(rng: &mut impl rand::CryptoRng) -> Self {
+        let mut seed = [0u8; SEED_LEN];
+        let mut label = [0u8; LABEL_LEN];
+        rng.fill_bytes(&mut seed);
+        rng.fill_bytes(&mut label);
+        Self { seed, label }
+    }
 
-    /// Name used on the command line and in configuration files.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Vrf => "vrf",
+    /// Encodes the seed as `seed || label`.
+    pub fn to_bytes(&self) -> [u8; TREE_SEED_LEN] {
+        let mut bytes = [0u8; TREE_SEED_LEN];
+        bytes[..SEED_LEN].copy_from_slice(&self.seed);
+        bytes[SEED_LEN..].copy_from_slice(&self.label);
+        bytes
+    }
+
+    /// Decodes a seed encoded by [TreeSeed::to_bytes].
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != TREE_SEED_LEN {
+            return None;
         }
+        Some(Self {
+            seed: bytes[..SEED_LEN].try_into().ok()?,
+            label: bytes[SEED_LEN..].try_into().ok()?,
+        })
+    }
+
+    /// Builds the vote tree covering views [FIRST_VIEW] through [LAST_VIEW].
+    ///
+    /// Leaves bind to the nullify namespace derived from [NAMESPACE], so a tree only signs
+    /// votes for this chain.
+    pub fn build(&self) -> Tree {
+        Tree::build(
+            self.seed,
+            self.label,
+            FIRST_VIEW,
+            Namespace::new(NAMESPACE).nullify,
+        )
     }
 }
 
-impl std::str::FromStr for CertificateMode {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::ALL
-            .into_iter()
-            .find(|mode| mode.as_str() == s)
-            .ok_or_else(|| format!("unknown certificate mode: {s}"))
-    }
+/// Namespace under which identity keys sign their [Registration].
+pub fn registration_namespace() -> Vec<u8> {
+    union_unique(NAMESPACE, b"_REGISTRATION")
 }
 
-/// Consensus schemes with certificate verification and optional round seeds.
+/// Consensus schemes whose certificates verify against the network's [Identity].
 pub trait Scheme:
-    SimplexScheme<Digest, PublicKey = PublicKey>
-    + CertificateVerifier<Certificate: Read<Cfg = ()>>
-    + Sized
+    SimplexScheme<Digest, PublicKey = PublicKey> + CertificateVerifier + Sized
 {
     fn certificate_verifier(namespace: &[u8], identity: Identity) -> Self;
-
-    fn verify_seed(&self, seed: &Seed) -> bool;
-
-    fn vote_signature(
-        certificate: &<Self as CertificateVerifier>::Certificate,
-    ) -> Option<Signature>;
-
-    fn seed_signature(
-        certificate: &<Self as CertificateVerifier>::Certificate,
-    ) -> Option<Signature>;
 }
 
-impl Scheme for StandardScheme {
+impl Scheme for ConsensusScheme {
     fn certificate_verifier(namespace: &[u8], identity: Identity) -> Self {
-        standard::Scheme::<PublicKey, MinSig>::certificate_verifier(namespace, identity)
-    }
-
-    fn verify_seed(&self, _seed: &Seed) -> bool {
-        false
-    }
-
-    fn vote_signature(
-        certificate: &<Self as CertificateVerifier>::Certificate,
-    ) -> Option<Signature> {
-        certificate.get().copied()
-    }
-
-    fn seed_signature(
-        _certificate: &<Self as CertificateVerifier>::Certificate,
-    ) -> Option<Signature> {
-        None
-    }
-}
-
-impl Scheme for VrfScheme {
-    fn certificate_verifier(namespace: &[u8], identity: Identity) -> Self {
-        vrf::Scheme::<PublicKey, MinSig>::certificate_verifier(namespace, identity)
-    }
-
-    fn verify_seed(&self, seed: &Seed) -> bool {
-        seed.verify(self)
-    }
-
-    fn vote_signature(
-        certificate: &<Self as CertificateVerifier>::Certificate,
-    ) -> Option<Signature> {
-        certificate
-            .get()
-            .map(|certificate| certificate.vote_signature)
-    }
-
-    fn seed_signature(
-        certificate: &<Self as CertificateVerifier>::Certificate,
-    ) -> Option<Signature> {
-        certificate
-            .get()
-            .map(|certificate| certificate.seed_signature)
+        Self::verifier(namespace, identity)
     }
 }
 
 pub type Context = CContext<Digest, PublicKey>;
-pub type Seed = vrf::Seed<MinSig>;
 pub type Notarization<S> = CNotarization<S, Digest>;
 pub type Finalization<S> = CFinalization<S, Digest>;
 pub type Activity<S> = CActivity<S, Digest>;
 
-pub type PublicKey = ed25519::PublicKey;
-pub type Identity = <MinSig as Variant>::Public;
-pub type Signature = <MinSig as Variant>::Signature;
+/// SLH-DSA parameters of validator identity keys: SLH-DSA-B-128s (BLAKE3, 7,856-byte signatures).
+pub type IdentityVariant = SlhDsaBlake3_128s;
 
-pub trait Seedable {
-    /// Returns the round seed if the certificate contains one.
-    fn seed(&self) -> Option<Seed>;
-}
+/// Validator identity key, which authenticates peers and registrations.
+pub type PublicKey = commonware_cryptography_slh_dsa::PublicKey<IdentityVariant>;
+/// Validator identity key, which authenticates peers and registrations.
+pub type PrivateKey = commonware_cryptography_slh_dsa::PrivateKey<IdentityVariant>;
 
-impl<S: Scheme> Seedable for Notarization<S> {
-    fn seed(&self) -> Option<Seed> {
-        S::seed_signature(&self.certificate)
-            .map(|signature| Seed::new(self.proposal.round, signature))
-    }
-}
-
-impl<S: Scheme> Seedable for Finalization<S> {
-    fn seed(&self) -> Option<Seed> {
-        S::seed_signature(&self.certificate)
-            .map(|signature| Seed::new(self.proposal.round, signature))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use commonware_consensus::{
-        simplex::types::{Notarization as CNotarization, Notarize, Proposal},
-        types::{Epoch, Round, View},
-    };
-    use commonware_cryptography::{sha256, Digest as _};
-    use commonware_parallel::Sequential;
-    use commonware_utils::non_empty;
-    use rand::{rngs::StdRng, SeedableRng};
-
-    fn notarization<S: Scheme>(schemes: &[S], view: u64) -> Notarization<S> {
-        let proposal = Proposal::new(
-            Round::new(Epoch::new(1), View::new(view)),
-            View::new(view - 1),
-            sha256::Digest::EMPTY,
-        );
-        let votes: Vec<_> = schemes
-            .iter()
-            .map(|scheme| Notarize::sign(scheme, proposal.clone()).unwrap())
-            .collect();
-        CNotarization::from_notarizes(&schemes[0], non_empty![@&votes], &Sequential).unwrap()
-    }
-
-    #[test]
-    fn concrete_schemes_verify_and_expose_only_vrf_seeds() {
-        let standard =
-            standard::fixture::<MinSig, _>(&mut StdRng::seed_from_u64(15), b"test", 4).schemes;
-        let standard_notarization = notarization(&standard, 9);
-        assert!(standard_notarization.seed().is_none());
-        assert!(standard_notarization.verify(
-            &mut StdRng::seed_from_u64(16),
-            &standard[0],
-            &Sequential,
-        ));
-
-        let vrf = vrf::fixture::<MinSig, _>(&mut StdRng::seed_from_u64(17), b"test", 4).schemes;
-        let vrf_notarization = notarization(&vrf, 9);
-        assert!(vrf_notarization.seed().is_some());
-        assert!(vrf_notarization.verify(&mut StdRng::seed_from_u64(18), &vrf[0], &Sequential,));
-    }
-}
+/// Public material from which [Scheme::certificate_verifier] builds a verifier: every
+/// participant's identity key mapped to its registered vote tree [Roots], ordered by key.
+pub type Identity = BiMap<PublicKey, Roots>;

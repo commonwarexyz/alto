@@ -1,7 +1,7 @@
 //! Indexer upload integration for the chain engine.
 //!
 //! The indexer integration has two cooperating upload paths:
-//! - the live path, where `Pusher` uploads available seeds and certificate-bearing
+//! - the live path, where `Pusher` uploads certificate-bearing
 //!   objects as consensus activity happens;
 //! - the backfiller path, where `Producer` persists finalized block digests and
 //!   `Consumer` retries block uploads from the backfill queue across
@@ -10,10 +10,10 @@
 //! The live and backfiller actors share upload state to deduplicate uploads,
 //! cache blocks, and coordinate ownership across both paths.
 
-use alto_types::{Block, Finalized, Notarized, Scheme, Seed};
+use alto_types::{Block, Finalized, Notarized, Scheme};
 use commonware_consensus::marshal::{core::Mailbox as MarshalMailbox, standard::Standard};
 use commonware_parallel::Strategy;
-use commonware_runtime::{BufferPooler, Clock, Metrics, Spawner, Storage};
+use commonware_runtime::{Clock, Metrics, Spawner, Storage};
 use commonware_storage::queue;
 use commonware_utils::sync::Mutex;
 use std::{future::Future, num::NonZeroUsize, sync::Arc, time::Duration};
@@ -30,9 +30,6 @@ pub(crate) use pusher::Pusher;
 /// Trait for interacting with an indexer backend.
 pub trait Client<C: Scheme>: Clone + Send + Sync + 'static {
     type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Upload a seed to the indexer.
-    fn seed_upload(&self, seed: Seed) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Upload a notarization to the indexer.
     fn notarized_upload(
@@ -52,10 +49,6 @@ pub trait Client<C: Scheme>: Clone + Send + Sync + 'static {
 
 impl<S: Strategy, C: Scheme> Client<C> for alto_client::Client<S, C> {
     type Error = alto_client::Error;
-
-    fn seed_upload(&self, seed: Seed) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        self.seed_upload(seed)
-    }
 
     fn notarized_upload(
         &self,
@@ -84,13 +77,13 @@ pub(crate) fn init<E, C, CS>(
     context: E,
     client: C,
     marshal: MarshalMailbox<CS, Standard<Block>>,
-    backfiller: (queue::Writer<E, Entry>, queue::Reader<E, Entry>),
+    backfiller: (queue::Queue<E, Entry>, queue::Reader<E, Entry>),
     mailbox_size: NonZeroUsize,
     backfiller_max_active: NonZeroUsize,
     backfiller_retry: Duration,
 ) -> (Producer, Pusher<E, C, CS>, Consumer<E, C, CS>)
 where
-    E: Spawner + Clock + Storage + Metrics + BufferPooler,
+    E: Spawner + Clock + Storage + Metrics,
     C: Client<CS>,
     CS: Scheme,
 {
@@ -101,11 +94,11 @@ where
         marshal.clone(),
         uploads.clone(),
     );
-    let (writer, reader) = backfiller;
+    let (queue, reader) = backfiller;
     let producer = backfiller::producer::init(
         context.child("producer"),
         uploads.clone(),
-        writer.clone(),
+        queue,
         mailbox_size,
     );
     let consumer = Consumer::new(
@@ -113,7 +106,7 @@ where
         client,
         marshal,
         uploads,
-        (writer, reader),
+        (producer.clone(), reader),
         backfiller_max_active,
         backfiller_retry,
     );
