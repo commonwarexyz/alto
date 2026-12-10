@@ -188,9 +188,9 @@ mod tests {
     use alto_types::{mocks, ConsensusScheme, EPOCH};
     use bytes::Bytes;
     use commonware_consensus::{
-        marshal::ancestry,
         simplex::{
             elector::RoundRobin,
+            marshal::ancestry,
             types::{Finalization, Finalize, Notarization, Notarize, Nullification, Nullify},
         },
         types::{Height, View, ViewDelta},

@@ -4,7 +4,7 @@ use alto_types::PublicKey;
 use bytes::Bytes;
 use commonware_codec::Encode;
 use commonware_consensus::{
-    marshal::resolver::handler,
+    simplex::marshal::resolver::handler,
     types::{Height, Round},
 };
 use commonware_cryptography::blake3::Digest;

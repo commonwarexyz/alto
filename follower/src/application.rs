@@ -5,7 +5,7 @@ use commonware_actor::{
     Feedback,
 };
 use commonware_consensus::{
-    marshal::{core::Mailbox as MarshalMailbox, standard::Standard, Update},
+    simplex::marshal::{core::Mailbox as MarshalMailbox, standard::Standard, Update},
     types::Height,
     Heightable, Reporter,
 };

@@ -11,7 +11,7 @@
 //! cache blocks, and coordinate ownership across both paths.
 
 use alto_types::{Block, Finalized, Notarized, Scheme};
-use commonware_consensus::marshal::{core::Mailbox as MarshalMailbox, standard::Standard};
+use commonware_consensus::simplex::marshal::{core::Mailbox as MarshalMailbox, standard::Standard};
 use commonware_parallel::Strategy;
 use commonware_runtime::{Clock, Metrics, Spawner, Storage};
 use commonware_storage::queue;

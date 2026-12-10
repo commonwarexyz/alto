@@ -15,7 +15,7 @@
 //! respectively, by delegating to whichever archive variant was initialized.
 
 use alto_types::{Block, Finalization, Scheme};
-use commonware_consensus::{marshal, types::Height};
+use commonware_consensus::{simplex::marshal, types::Height};
 use commonware_cryptography::blake3::Digest;
 use commonware_runtime::{
     buffer::paged::{page_size, CacheRef},

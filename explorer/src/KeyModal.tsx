@@ -69,7 +69,7 @@ const KeyInfoModal: React.FC<KeyInfoModalProps> = ({ isOpen, onClose, clusterCon
                 <p>
                     Consensus messages (notarizations and finalizations) carry hash-based <i>WOTS+C</i> votes (<code>W512</code>, 388 B each), one from each of
                     the <strong>2f+1</strong> validators in the quorum. Each vote is a one-time BLAKE3 signature at a sequential slot plus a 9-level Merkle path to a
-                    root the validator registered for this epoch. Your browser uses <a href="https://github.com/commonwarexyz/monorepo/blob/fae8a3ca8799d93db244d3b8806260cbd5b55cd3/consensus/src/simplex/scheme/wots_c.rs">simplex::scheme::wots_c</a> (compiled
+                    root the validator registered for this epoch. Your browser uses <a href="https://github.com/commonwarexyz/monorepo/blob/672b7b944cabc8e6186c2d68d7b514578c46cc26/consensus/src/simplex/scheme/wots_c.rs">simplex::scheme::wots_c</a> (compiled
                     to WebAssembly) to verify every vote against this cluster's <strong>Participant Set</strong> before updating the timeline.
                 </p>
                 <p>

@@ -1,7 +1,7 @@
 use super::{Decision, Entry, Producer, SharedState};
 use crate::indexer::Client;
 use alto_types::{Block, Scheme};
-use commonware_consensus::marshal::{
+use commonware_consensus::simplex::marshal::{
     core::Mailbox as MarshalMailbox, standard::Standard, Identifier,
 };
 use commonware_cryptography::blake3::Digest;

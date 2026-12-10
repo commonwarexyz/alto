@@ -2,7 +2,7 @@ use super::{Client, SharedState};
 use alto_types::{Activity, Block, Scheme};
 use commonware_actor::Feedback;
 use commonware_consensus::{
-    marshal::{core::DigestFallback, core::Mailbox as MarshalMailbox, standard::Standard},
+    simplex::marshal::{core::DigestFallback, core::Mailbox as MarshalMailbox, standard::Standard},
     types::{Round, View},
     Reporter, Viewable,
 };

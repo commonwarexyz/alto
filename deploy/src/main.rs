@@ -231,7 +231,7 @@ struct Validator {
 /// trees build in parallel.
 fn generate_validators(peers: usize, active_roots: usize) -> Vec<Validator> {
     assert!(
-        active_roots >= 1 && active_roots <= NUM_ROOTS,
+        (1..=NUM_ROOTS).contains(&active_roots),
         "active_roots must be in 1..={NUM_ROOTS}"
     );
     let namespace = registration_namespace();

@@ -2,7 +2,7 @@ use crate::{handoffs::Handoffs, indexer};
 use alto_types::{Block, Context, Scheme};
 use commonware_actor::Feedback;
 use commonware_consensus::{
-    marshal::{ancestry::Ancestry, Update},
+    simplex::marshal::{ancestry::Ancestry, Update},
     Application as ConsensusApplication, Handoff, Heightable, Reporter,
 };
 use commonware_cryptography::{Digested, Digestible};
@@ -262,7 +262,7 @@ mod tests {
     use alto_types::{mocks, ConsensusScheme, EPOCH};
     use bytes::Bytes;
     use commonware_consensus::{
-        marshal::ancestry,
+        simplex::marshal::ancestry,
         types::{Height, Round, View},
     };
     use commonware_cryptography::{blake3, Blake3, Digest as _, Hasher, Signer};

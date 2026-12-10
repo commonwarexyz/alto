@@ -6,15 +6,15 @@ use crate::{
 use alto_types::{Block, Finalization, PublicKey, Scheme, EPOCH, EPOCH_LENGTH};
 use commonware_broadcast::buffered;
 use commonware_consensus::{
-    marshal::{
-        self,
-        core::Actor as MarshalActor,
-        resolver::handler,
-        standard::{Deferred, Standard},
-    },
     simplex::{
         self,
         elector::{self, RoundRobin},
+        marshal::{
+            self,
+            core::Actor as MarshalActor,
+            resolver::handler,
+            standard::{Deferred, Standard},
+        },
         Engine as Consensus,
     },
     types::{Epoch, FixedEpocher, TermLength, ViewDelta},

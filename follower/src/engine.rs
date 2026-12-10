@@ -7,7 +7,7 @@ use crate::{
 };
 use alto_types::{Block, Scheme, EPOCH_LENGTH};
 use commonware_consensus::{
-    marshal::{
+    simplex::marshal::{
         self,
         core::{Actor as MarshalActor, Mailbox as MarshalMailbox},
         resolver::handler,

@@ -2,8 +2,10 @@ use crate::Source;
 use alto_client::consensus::Message;
 use alto_types::Block;
 use commonware_consensus::{
-    marshal::{core::Mailbox as MarshalMailbox, standard::Standard},
-    simplex::types::Activity,
+    simplex::{
+        marshal::{core::Mailbox as MarshalMailbox, standard::Standard},
+        types::Activity,
+    },
     Reporter, Viewable,
 };
 use commonware_cryptography::{Digested, Digestible as _};
@@ -28,7 +30,7 @@ pub enum Error {
     Stream(String),
 }
 
-/// Feeds certificates from a [Source] stream into [MarshalActor](commonware_consensus::marshal::core::Actor)
+/// Feeds certificates from a [Source] stream into [MarshalActor](commonware_consensus::simplex::marshal::core::Actor)
 /// via its [MarshalMailbox].
 ///
 /// Listens for notarization and finalization messages, verifies their certificate

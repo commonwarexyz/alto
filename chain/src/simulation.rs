@@ -6,7 +6,10 @@ use crate::{
     DEFAULT_BACKFILLER_MAX_ACTIVE, DEFAULT_BACKFILLER_RETRY_MS,
 };
 use alto_types::{PrivateKey, PublicKey};
-use commonware_consensus::{marshal, simplex::elector, types::ViewDelta};
+use commonware_consensus::{
+    simplex::{elector, marshal},
+    types::ViewDelta,
+};
 use commonware_cryptography::Signer;
 use commonware_p2p::{
     simulated::{self, Link, Network, Oracle, Receiver, Sender},

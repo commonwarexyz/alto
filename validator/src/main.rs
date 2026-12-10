@@ -5,7 +5,7 @@ use alto_types::{
 };
 use clap::{Arg, Command};
 use commonware_codec::{varint::UInt, DecodeExt, EncodeSize};
-use commonware_consensus::{marshal, types::ViewDelta};
+use commonware_consensus::{simplex::marshal, types::ViewDelta};
 use commonware_cryptography::Signer;
 use commonware_deployer::aws::Hosts;
 use commonware_formatting::from_hex;

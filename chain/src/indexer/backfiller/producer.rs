@@ -4,7 +4,7 @@ use commonware_actor::{
     mailbox::{self, Policy},
     Feedback,
 };
-use commonware_consensus::{marshal::Update, Reporter};
+use commonware_consensus::{simplex::marshal::Update, Reporter};
 use commonware_cryptography::Digested;
 use commonware_runtime::{spawn_cell, Clock, ContextCell, Handle, Metrics, Spawner, Storage};
 use commonware_storage::queue;
