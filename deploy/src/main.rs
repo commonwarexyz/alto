@@ -4,7 +4,7 @@ use alto_chain::{
 };
 use alto_types::{
     host_name, identity_from_registrations, registration_namespace, Identity, PrivateKey,
-    PublicKey, Registration, TreeSeed, EPOCH, FIRST_VIEW, LAST_VIEW,
+    PublicKey, Registration, TreeSeed, EPOCH, MAX_SLOTS, NUM_ROOTS,
 };
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command};
 use commonware_codec::{DecodeExt, Encode};
@@ -229,7 +229,11 @@ struct Validator {
 ///
 /// Every validator's vote tree is built once to register its roots. Each build takes seconds, so
 /// trees build in parallel.
-fn generate_validators(peers: usize) -> Vec<Validator> {
+fn generate_validators(peers: usize, active_roots: usize) -> Vec<Validator> {
+    assert!(
+        active_roots >= 1 && active_roots <= NUM_ROOTS,
+        "active_roots must be in 1..={NUM_ROOTS}"
+    );
     let namespace = registration_namespace();
     let mut validators: Vec<Validator> = thread::scope(|scope| {
         let handles: Vec<_> = (0..peers)
@@ -238,7 +242,7 @@ fn generate_validators(peers: usize) -> Vec<Validator> {
                 scope.spawn(move || {
                     let signer = PrivateKey::random(sys_rng());
                     let tree_seed = TreeSeed::random(&mut sys_rng());
-                    let roots = tree_seed.build().roots();
+                    let roots = tree_seed.build_prefix(active_roots).roots();
                     let registration = Registration::sign(&signer, namespace, EPOCH.get(), roots);
                     Validator {
                         signer,
@@ -254,10 +258,13 @@ fn generate_validators(peers: usize) -> Vec<Validator> {
             .collect()
     });
     validators.sort_by_key(|validator| validator.signer.public_key());
+    let active_slots = (active_roots as u64) * (MAX_SLOTS / NUM_ROOTS as u64);
     info!(
         peers,
-        last_view = LAST_VIEW,
-        "generated validators; vote trees cover views {FIRST_VIEW}..={LAST_VIEW}"
+        active_roots,
+        active_slots,
+        max_slots = MAX_SLOTS,
+        "generated validators"
     );
     validators
 }
@@ -354,6 +361,13 @@ fn command() -> Command {
                         .value_parser(value_parser!(usize)),
                 )
                 .args(leader_args())
+                .arg(
+                    Arg::new("active_roots")
+                        .long("active-roots")
+                        .required(false)
+                        .value_parser(value_parser!(usize))
+                        .help("Number of active Merkle subtrees to precompute (1..=NUM_ROOTS, defaults to full tree)"),
+                )
                 .arg(
                     Arg::new("output")
                         .long("output")
@@ -471,6 +485,10 @@ fn run(matches: ArgMatches) {
                 error!("{message}");
                 std::process::exit(2);
             });
+            let active_roots = sub_matches
+                .get_one::<usize>("active_roots")
+                .copied()
+                .unwrap_or(NUM_ROOTS);
             let output = sub_matches.get_one::<String>("output").unwrap().clone();
             match sub_matches.subcommand() {
                 Some(("local", sub_matches)) => generate_local(
@@ -486,6 +504,7 @@ fn run(matches: ArgMatches) {
                     block_size,
                     signature_threads,
                     leader,
+                    active_roots,
                     output,
                 ),
                 Some(("remote", sub_matches)) => generate_remote(
@@ -501,6 +520,7 @@ fn run(matches: ArgMatches) {
                     block_size,
                     signature_threads,
                     leader,
+                    active_roots,
                     output,
                 ),
                 _ => {
@@ -538,6 +558,7 @@ fn generate_local(
     block_size: u32,
     signature_threads: usize,
     leader: Leader,
+    active_roots: usize,
     output: String,
 ) {
     // Extract arguments
@@ -560,7 +581,7 @@ fn generate_local(
         bootstrappers <= peers,
         "bootstrappers must be less than or equal to peers"
     );
-    let validators = generate_validators(peers);
+    let validators = generate_validators(peers, active_roots);
     let allowed_peers: Vec<String> = validators
         .iter()
         .map(|validator| validator.signer.public_key().to_string())
@@ -717,6 +738,7 @@ fn generate_remote(
     block_size: u32,
     signature_threads: usize,
     leader: Leader,
+    active_roots: usize,
     output: String,
 ) {
     // Extract arguments
@@ -772,7 +794,7 @@ fn generate_remote(
         bootstrappers <= peers,
         "bootstrappers must be less than or equal to peers"
     );
-    let validators = generate_validators(peers);
+    let validators = generate_validators(peers, active_roots);
     let allowed_peers: Vec<String> = validators
         .iter()
         .map(|validator| validator.signer.public_key().to_string())
@@ -1110,6 +1132,8 @@ mod tests {
             "256",
             "--signature-threads",
             "1",
+            "--active-roots",
+            "2",
             "--output",
             output.to_str().unwrap(),
         ];
@@ -1628,7 +1652,8 @@ signature_threads: 1
                 .unwrap()
                 .public_key();
             let seed = TreeSeed::from_bytes(&from_hex(&config.tree_seed).unwrap()).unwrap();
-            assert_eq!(identity.get_value(&key), Some(&seed.build().roots()));
+            let own_roots = identity.get_value(&key).unwrap().clone();
+            assert!(seed.from_roots(own_roots).is_some());
             assert_eq!(config.registrations, configs[0].registrations);
         }
         fs::remove_dir_all(output).unwrap();

@@ -84,7 +84,7 @@ class FakeWebSocket {
 const originalFetch = globalThis.fetch;
 const originalWebSocket = globalThis.WebSocket;
 // Encoded participant set: a varint count of 4, four 32-byte SLH-DSA keys, then a varint count of
-// 4 and four 1,048-byte vote tree root registrations.
+// 4 and four vote tree root registrations.
 const identityHex = '04' + [1, 2, 3, 4].map(key => key.toString(16).padStart(2, '0').repeat(32)).join('')
   + '04' + [5, 6, 7, 8].map(roots => roots.toString(16).padStart(2, '0').repeat(1048)).join('');
 let workers: FakeWorker[];
@@ -261,7 +261,7 @@ describe.each([false, true])('connection lifecycle (StrictMode: %s)', strict => 
     expect(modal.textContent).toContain('c7gd.4xlarge in 1 region (us-west-2)');
     expect(modal.textContent).not.toContain('commonware_deployer::aws');
     expect(modal.querySelector('a[href="https://github.com/commonwarexyz/alto/tree/main/indexer"]')).not.toBeNull();
-    expect(modal.querySelector('a[href="https://github.com/commonwarexyz/monorepo/blob/6c15897f891bc6a48eff48335f968e84df63b03d/consensus/src/simplex/scheme/wots_c.rs"]')).not.toBeNull();
+    expect(modal.querySelector('a[href="https://github.com/commonwarexyz/monorepo/blob/872b37909d82db64575c493b86e6380a8f01d381/consensus/src/simplex/scheme/wots_c.rs"]')).not.toBeNull();
 
     await act(async () => { modal.querySelector<HTMLButtonElement>('.about-button')!.click(); });
     expect(container.querySelector('.about-modal')).toBeNull();
@@ -279,7 +279,7 @@ describe.each([false, true])('connection lifecycle (StrictMode: %s)', strict => 
     expect(modal.textContent).not.toContain(identityHex.slice(0, 64));
     const download = modal.querySelector<HTMLAnchorElement>('a[download="identity.hex"]')!;
     expect(download.getAttribute('href')).toBe(`data:text/plain;charset=utf-8,${identityHex}`);
-    expect(modal.querySelector('a[href="https://github.com/commonwarexyz/monorepo/blob/6c15897f891bc6a48eff48335f968e84df63b03d/consensus/src/simplex/scheme/wots_c.rs"]')).not.toBeNull();
+    expect(modal.querySelector('a[href="https://github.com/commonwarexyz/monorepo/blob/872b37909d82db64575c493b86e6380a8f01d381/consensus/src/simplex/scheme/wots_c.rs"]')).not.toBeNull();
   });
 
   test.each(['idle', 'rejected', 'duplicate'])(

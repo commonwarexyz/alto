@@ -67,9 +67,9 @@ const KeyInfoModal: React.FC<KeyInfoModalProps> = ({ isOpen, onClose, clusterCon
             <section>
                 <h3>I'm verifying post-quantum signatures?</h3>
                 <p>
-                    Consensus messages (notarizations and finalizations) carry hash-based <i>WOTS+C</i> votes, one from each of
-                    the <strong>2f+1</strong> validators in the quorum. Each vote is a one-time BLAKE3 signature plus a Merkle path to a
-                    root the validator registered for this view range. Your browser uses <a href="https://github.com/commonwarexyz/monorepo/blob/6c15897f891bc6a48eff48335f968e84df63b03d/consensus/src/simplex/scheme/wots_c.rs">simplex::scheme::wots_c</a> (compiled
+                    Consensus messages (notarizations and finalizations) carry hash-based <i>WOTS+C</i> votes (<code>W512</code>, 388 B each), one from each of
+                    the <strong>2f+1</strong> validators in the quorum. Each vote is a one-time BLAKE3 signature at a sequential slot plus a 9-level Merkle path to a
+                    root the validator registered for this epoch. Your browser uses <a href="https://github.com/commonwarexyz/monorepo/blob/872b37909d82db64575c493b86e6380a8f01d381/consensus/src/simplex/scheme/wots_c.rs">simplex::scheme::wots_c</a> (compiled
                     to WebAssembly) to verify every vote against this cluster's <strong>Participant Set</strong> before updating the timeline.
                 </p>
                 <p>
@@ -80,8 +80,8 @@ const KeyInfoModal: React.FC<KeyInfoModalProps> = ({ isOpen, onClose, clusterCon
             <section>
                 <h3>What is a Participant Set?</h3>
                 <p>
-                    The Participant Set is the ordered list of validator identity keys (<i>SLH-DSA-B-128s</i>), each with the 64
-                    vote tree roots it signed when it registered (about 1 KB per validator). There is no shared Network Key and no DKG.
+                    The Participant Set is the ordered list of validator identity keys (<i>SLH-DSA-B-128f</i>), each with the 16,384
+                    vote tree roots it signed when it registered (256 KiB per validator, covering 2^23 slots / ~7 days). There is no shared Network Key and no DKG.
                 </p>
                 <p>
                     The <strong>Participant Set</strong> for alto contains <strong>{participants ?? 'an unknown number of'}</strong> validators. Its BLAKE3 digest is:

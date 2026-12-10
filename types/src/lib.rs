@@ -12,7 +12,7 @@ mod consensus;
 pub use consensus::{
     registration_namespace, Activity, ConsensusEpoch, ConsensusScheme, ConsensusVariant, Context,
     Finalization, Identity, IdentityVariant, Notarization, PrivateKey, PublicKey, Registration,
-    Roots, Scheme, Tree, TreeSeed, FIRST_VIEW, LAST_VIEW, TREE_SEED_LEN,
+    Roots, Scheme, Tree, TreeSeed, MAX_SLOTS, NUM_ROOTS, TREE_SEED_LEN,
 };
 
 #[cfg(any(test, feature = "mocks"))]
@@ -95,7 +95,7 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mocks::{self, Fixture};
+    use crate::mocks;
     use bytes::Bytes;
     use commonware_codec::{Copying, DecodeExt, EncodeSize, Read, Write};
     use commonware_consensus::{
@@ -243,18 +243,23 @@ mod tests {
     }
 
     #[test]
-    fn validators_cannot_sign_past_their_vote_trees() {
-        let Fixture { schemes, .. } = mocks::fixture(4);
-        let (_, last) = certified_block(LAST_VIEW, schemes_leader(&schemes));
-        assert!(Notarize::sign(&schemes[0], last).is_some());
-        let (_, past) = certified_block(LAST_VIEW + 1, schemes_leader(&schemes));
-        assert!(Notarize::sign(&schemes[0], past).is_none());
+    fn validators_cannot_sign_past_their_active_slots() {
+        let seed = TreeSeed::random(&mut commonware_utils::test_rng());
+        let tree = seed.build_prefix(1);
+        let max_slots = tree.max_slots();
+        let pk = mocks::private_key(99).public_key();
+        let identity = Identity::try_from(vec![(pk.clone(), tree.roots())]).unwrap();
+        let scheme = ConsensusScheme::signer(NAMESPACE, identity, tree).unwrap();
+
+        for view in 1..=(max_slots as u64) {
+            let (_, proposal) = certified_block(view, pk.clone());
+            assert!(Notarize::sign(&scheme, proposal).is_some());
+        }
+        let (_, past) = certified_block(max_slots as u64 + 1, pk);
+        assert!(Notarize::sign(&scheme, past).is_none());
     }
 
-    fn schemes_leader(schemes: &[ConsensusScheme]) -> PublicKey {
-        use commonware_cryptography::certificate::Scheme as _;
-        schemes[0].participants()[0].clone()
-    }
+
 
     #[test]
     fn tree_seeds_round_trip() {
@@ -379,10 +384,9 @@ mod tests {
         )
         .unwrap();
 
-        // Offset of the first signer's vote payload: proposal, signer bitmap, payload tag, then
-        // the entry count.
+        // Offset of the first signer's vote payload: proposal, then signer bitmap.
         let signature_offset =
-            proposal.encode_size() + notarization.certificate.signers.encode_size() + 1 + 1;
+            proposal.encode_size() + notarization.certificate.signers.encode_size();
         let artifact = |name: &str, encoded: Vec<u8>, certificate: Vec<u8>, block_offset: usize| {
             format!(
                 "  \"{name}\": {{\n    \"bytes\": \"{}\",\n    \"blockOffset\": {block_offset},\n    \"view\": 9,\n    \"signature\": \"{}\",\n    \"block\": {{\n      \"leader\": \"{}\",\n      \"parent\": \"{}\",\n      \"height\": 10,\n      \"timestamp\": {},\n      \"digest\": \"{}\"\n    }}\n  }}",

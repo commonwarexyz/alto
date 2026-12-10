@@ -124,7 +124,7 @@ const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose, clusterConfig 
                             Consensus artifacts stream to your browser in real time. An <a href="https://github.com/commonwarexyz/alto/tree/main/indexer">alto-indexer</a> can serve both this explorer and its consensus stream from the same address.
                         </p>
                         <p>
-                            Before using a consensus artifact, your browser verifies the hash-based <i>WOTS+C</i> vote of every quorum signer against its registered vote tree roots with <a href="https://github.com/commonwarexyz/monorepo/blob/6c15897f891bc6a48eff48335f968e84df63b03d/consensus/src/simplex/scheme/wots_c.rs">simplex::scheme::wots_c</a> compiled to WASM.
+                            Before using a consensus artifact, your browser verifies the hash-based <i>WOTS+C</i> vote of every quorum signer against its registered vote tree roots with <a href="https://github.com/commonwarexyz/monorepo/blob/872b37909d82db64575c493b86e6380a8f01d381/consensus/src/simplex/scheme/wots_c.rs">simplex::scheme::wots_c</a> compiled to WASM.
                         </p>
                         <p>
                             Older artifacts may be skipped when verification falls behind the stream. The open source verifier runs on your computer, so the API's consensus claims are checked locally.
@@ -170,8 +170,8 @@ const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose, clusterConfig 
                             </code>
                         </pre>
                         <p>
-                            The identity encodes every participant key and its registered vote tree roots (about 108 KB of hex for 50
-                            validators), so download <code>identity.hex</code> (the encoded participant set) from the key panel first.
+                            The identity encodes every participant key and its registered vote tree roots (256 KiB per validator),
+                            so download <code>identity.hex</code> (the encoded participant set) from the key panel first.
                         </p>
                     </section>
 

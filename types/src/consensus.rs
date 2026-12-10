@@ -1,29 +1,33 @@
-use crate::NAMESPACE;
 use commonware_consensus::simplex::{
-    scheme::{wots_c, Namespace, Scheme as SimplexScheme},
+    scheme::{wots_c, Scheme as SimplexScheme},
     types::{
         Activity as CActivity, Context as CContext, Finalization as CFinalization,
         Notarization as CNotarization,
     },
 };
 use commonware_cryptography::{blake3::Digest, certificate::Verifier as CertificateVerifier};
-use commonware_cryptography_slh_dsa::SlhDsaBlake3_128s;
+use commonware_cryptography_slh_dsa::SlhDsaBlake3_128f;
 use commonware_cryptography_wots_c::{
-    consensus::{Epoch2p16Roots64, EpochConfig, EpochRegistration, EpochRoots, EpochTree},
-    Label, WotsCBlake3W256, LABEL_LEN, SEED_LEN,
+    consensus::{Epoch2p23Roots16384, EpochConfig, EpochRegistration, EpochRoots, EpochTree},
+    Label, WotsCBlake3W512, LABEL_LEN, SEED_LEN,
 };
+use commonware_parallel::{Sequential, Strategy};
 use commonware_utils::{ordered::BiMap, union_unique};
 
-/// WOTS+C parameters of consensus votes: BLAKE3 chains with `w = 256` (272-byte signatures).
-pub type ConsensusVariant = WotsCBlake3W256;
+use crate::NAMESPACE;
 
-/// Geometry of each validator's vote tree: 65,536 views split across 64 Merkle roots.
-pub type ConsensusEpoch = Epoch2p16Roots64;
+/// WOTS+C parameters of consensus votes: BLAKE3 top-of-the-hypercube `w = 512, l = 14`
+/// (240-byte signatures).
+pub type ConsensusVariant = WotsCBlake3W512;
+
+/// Geometry of each validator's vote tree: `2^23` (8,388,608) sequential slots across 16,384
+/// Merkle roots (256 KiB/validator, subtree height 9 -> 388-byte votes, 6.93 days at 7 blk/s).
+pub type ConsensusEpoch = Epoch2p23Roots16384;
 
 /// Consensus WOTS+C votes and certificates.
 ///
-/// Each validator signs votes with one-time WOTS+C keys committed by its registered [Roots].
-/// Its SLH-DSA identity key signs only the [Registration] of those roots.
+/// Each validator signs votes with sequential one-time WOTS+C slots committed by its registered
+/// [Roots]. Its SLH-DSA-B-128f identity key signs only peer handshakes and epoch [Registration]s.
 pub type ConsensusScheme = wots_c::Scheme<PublicKey, ConsensusVariant, ConsensusEpoch>;
 
 /// A validator's published vote tree roots for [crate::EPOCH].
@@ -32,19 +36,19 @@ pub type Roots = EpochRoots<ConsensusVariant, ConsensusEpoch>;
 /// A validator's [Roots], signed by its identity key under [registration_namespace].
 pub type Registration = EpochRegistration<PublicKey, ConsensusVariant, ConsensusEpoch>;
 
-/// A validator's secret vote tree.
+/// A validator's secret sliding vote tree.
 pub type Tree = EpochTree<ConsensusVariant, ConsensusEpoch>;
 
-/// First view covered by every validator's vote tree.
-pub const FIRST_VIEW: u64 = 0;
+/// Maximum number of consensus votes a validator can sign in one epoch tree.
+pub const MAX_SLOTS: u64 = ConsensusEpoch::SLOTS as u64;
 
-/// Last view any validator can vote in. A network stalls once it reaches the next view.
-pub const LAST_VIEW: u64 = FIRST_VIEW + ConsensusEpoch::VIEWS as u64 - 1;
+/// Number of published Merkle subtree roots per validator.
+pub const NUM_ROOTS: usize = ConsensusEpoch::NUM_ROOTS;
 
 /// Length of an encoded [TreeSeed].
 pub const TREE_SEED_LEN: usize = SEED_LEN + LABEL_LEN;
 
-/// Secret from which a validator rebuilds its vote [Tree]: the WOTS+C seed and the tree label.
+/// Secret from which a validator builds or reconstructs its sliding vote [Tree].
 #[derive(Clone)]
 pub struct TreeSeed {
     pub seed: [u8; SEED_LEN],
@@ -80,17 +84,29 @@ impl TreeSeed {
         })
     }
 
-    /// Builds the vote tree covering views [FIRST_VIEW] through [LAST_VIEW].
-    ///
-    /// Leaves bind to the nullify namespace derived from [NAMESPACE], so a tree only signs
-    /// votes for this chain.
+    /// Builds the full vote tree covering all [MAX_SLOTS] signing slots.
     pub fn build(&self) -> Tree {
-        Tree::build(
-            self.seed,
-            self.label,
-            FIRST_VIEW,
-            Namespace::new(NAMESPACE).nullify,
-        )
+        Tree::build(self.seed, self.label)
+    }
+
+    /// Builds a prefix of `active_roots` genuine subtrees (in `1..=NUM_ROOTS`) using the full
+    /// `ConsensusEpoch` wire geometry.
+    pub fn build_prefix(&self, active_roots: usize) -> Tree {
+        Tree::build_prefix(self.seed, self.label, active_roots, &Sequential)
+    }
+
+    /// Parallel variant of [TreeSeed::build_prefix].
+    pub fn build_prefix_parallel(&self, active_roots: usize, strategy: &impl Strategy) -> Tree {
+        Tree::build_prefix(self.seed, self.label, active_roots, strategy)
+    }
+
+    /// Reconstructs the sliding [Tree] directly from published [Roots] without rebuilding all
+    /// `NUM_ROOTS` subtrees (verifies subtree 0 against `roots`).
+    pub fn from_roots(&self, roots: Roots) -> Option<Tree> {
+        if roots.label != self.label {
+            return None;
+        }
+        Tree::from_roots(self.seed, roots)
     }
 }
 
@@ -117,8 +133,8 @@ pub type Notarization<S> = CNotarization<S, Digest>;
 pub type Finalization<S> = CFinalization<S, Digest>;
 pub type Activity<S> = CActivity<S, Digest>;
 
-/// SLH-DSA parameters of validator identity keys: SLH-DSA-B-128s (BLAKE3, 7,856-byte signatures).
-pub type IdentityVariant = SlhDsaBlake3_128s;
+/// SLH-DSA parameters of validator identity keys: SLH-DSA-B-128f (BLAKE3 fast, 17,088-byte sigs).
+pub type IdentityVariant = SlhDsaBlake3_128f;
 
 /// Validator identity key, which authenticates peers and registrations.
 pub type PublicKey = commonware_cryptography_slh_dsa::PublicKey<IdentityVariant>;

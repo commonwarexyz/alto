@@ -1,7 +1,7 @@
 use alto_chain::{engine, transport::Transport, Config, Leader, Peers, LEADER_TIMEOUT};
 use alto_types::{
     host_name, identity_from_registrations, ConsensusScheme, PrivateKey, PublicKey, Registration,
-    Scheme, TreeSeed, EPOCH, LAST_VIEW, NAMESPACE,
+    Scheme, TreeSeed, EPOCH, MAX_SLOTS, NAMESPACE,
 };
 use clap::{Arg, Command};
 use commonware_codec::{varint::UInt, DecodeExt, EncodeSize};
@@ -118,12 +118,9 @@ fn main() {
     let public_key = signer.public_key();
     let name = host_name(&public_key);
 
-    // Rebuild the vote tree committed by this validator's registration.
+    // Decode the vote tree seed; the sliding tree is reconstructed from our registered roots below.
     let tree_seed = from_hex(&config.tree_seed).expect("Could not parse tree seed");
     let tree_seed = TreeSeed::from_bytes(&tree_seed).expect("Tree seed is invalid");
-    let start = Instant::now();
-    let tree = tree_seed.build();
-    let tree_build = start.elapsed();
 
     // Initialize runtime
     let cfg = tokio::Config::default()
@@ -241,7 +238,6 @@ fn main() {
         info!(peers = peers.len(), "loaded peers");
 
         info!(%name, ?ip, port = config.port, "loaded config");
-        info!(elapsed = ?tree_build, last_view = LAST_VIEW, "built vote tree");
 
         // Build the network identity from every participant's registered vote tree roots.
         assert_eq!(
@@ -265,11 +261,16 @@ fn main() {
                 });
         let identity = identity_from_registrations(registrations)
             .expect("registrations must be signed by their peers for this epoch");
-        assert_eq!(
-            identity.get_value(&public_key),
-            Some(&tree.roots()),
-            "vote tree does not match this validator's registration"
-        );
+        let own_roots = identity
+            .get_value(&public_key)
+            .expect("validator public key missing from registrations")
+            .clone();
+        let start = Instant::now();
+        let tree = tree_seed
+            .from_roots(own_roots)
+            .expect("vote tree seed does not match this validator's registration");
+        let tree_build = start.elapsed();
+        info!(elapsed = ?tree_build, max_slots = MAX_SLOTS, "initialized sliding vote tree");
 
         // Configure network
         let p2p_namespace = union_unique(NAMESPACE, b"_P2P");
