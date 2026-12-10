@@ -261,7 +261,7 @@ describe.each([false, true])('connection lifecycle (StrictMode: %s)', strict => 
     expect(modal.textContent).toContain('c7gd.4xlarge in 1 region (us-west-2)');
     expect(modal.textContent).not.toContain('commonware_deployer::aws');
     expect(modal.querySelector('a[href="https://github.com/commonwarexyz/alto/tree/main/indexer"]')).not.toBeNull();
-    expect(modal.querySelector('a[href="https://github.com/commonwarexyz/monorepo/blob/872b37909d82db64575c493b86e6380a8f01d381/consensus/src/simplex/scheme/wots_c.rs"]')).not.toBeNull();
+    expect(modal.querySelector('a[href="https://github.com/commonwarexyz/monorepo/blob/312f501e4ae6175c91595e0c4583ebd3d93a0efb/consensus/src/simplex/scheme/wots_c.rs"]')).not.toBeNull();
 
     await act(async () => { modal.querySelector<HTMLButtonElement>('.about-button')!.click(); });
     expect(container.querySelector('.about-modal')).toBeNull();
@@ -279,7 +279,7 @@ describe.each([false, true])('connection lifecycle (StrictMode: %s)', strict => 
     expect(modal.textContent).not.toContain(identityHex.slice(0, 64));
     const download = modal.querySelector<HTMLAnchorElement>('a[download="identity.hex"]')!;
     expect(download.getAttribute('href')).toBe(`data:text/plain;charset=utf-8,${identityHex}`);
-    expect(modal.querySelector('a[href="https://github.com/commonwarexyz/monorepo/blob/872b37909d82db64575c493b86e6380a8f01d381/consensus/src/simplex/scheme/wots_c.rs"]')).not.toBeNull();
+    expect(modal.querySelector('a[href="https://github.com/commonwarexyz/monorepo/blob/312f501e4ae6175c91595e0c4583ebd3d93a0efb/consensus/src/simplex/scheme/wots_c.rs"]')).not.toBeNull();
   });
 
   test.each(['idle', 'rejected', 'duplicate'])(
