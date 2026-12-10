@@ -259,8 +259,6 @@ mod tests {
         assert!(Notarize::sign(&scheme, past).is_none());
     }
 
-
-
     #[test]
     fn tree_seeds_round_trip() {
         let seed = TreeSeed::random(&mut commonware_utils::test_rng());
