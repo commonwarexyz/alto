@@ -24,6 +24,8 @@ commonware-resolver = { workspace = true }
 commonware-runtime = { workspace = true }
 commonware-storage = { workspace = true }
 commonware-stream = { workspace = true }
+commonware-cryptography-slh-dsa = { workspace = true }
+commonware-cryptography-wots-c = { workspace = true }
 commonware-utils = { workspace = true }
 commonware-parallel = { workspace = true }
 bytes =  { workspace = true }
@@ -33,4 +35,8 @@ futures = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["fmt", "json"] }
 governor = { workspace = true }
+prometheus-client = "0.25.0"
 serde = { version = "1.0.218", features = ["derive"] }
+
+[dev-dependencies]
+alto-types = { workspace = true, features = ["mocks"] }

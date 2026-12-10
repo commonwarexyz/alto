@@ -7,7 +7,7 @@ use crate::{
 };
 use alto_types::{Block, Scheme, EPOCH_LENGTH};
 use commonware_consensus::{
-    marshal::{
+    simplex::marshal::{
         self,
         core::{Actor as MarshalActor, Mailbox as MarshalMailbox},
         resolver::handler,
@@ -15,11 +15,11 @@ use commonware_consensus::{
     },
     types::{FixedEpocher, Height, ViewDelta},
 };
-use commonware_cryptography::{certificate::ConstantProvider, sha256::Digest};
-use commonware_parallel::Strategy;
-use commonware_runtime::{
-    spawn_cell, BufferPooler, ContextCell, Handle, Metrics, Spawner, Storage,
+use commonware_cryptography::{
+    blake3::Digest, certificate::ConstantProvider, Digested, Digestible,
 };
+use commonware_parallel::Strategy;
+use commonware_runtime::{spawn_cell, ContextCell, Handle, Metrics, Spawner, Storage};
 use commonware_utils::NZUsize;
 use futures::future::try_join_all;
 use governor::clock::Clock as GClock;
@@ -39,14 +39,7 @@ const MAX_PENDING_ACKS: NonZero<usize> = NZUsize!(1024);
 #[allow(clippy::type_complexity)]
 pub struct Engine<E, T, C>
 where
-    E: BufferPooler
-        + commonware_runtime::Clock
-        + GClock
-        + Rng
-        + CryptoRng
-        + Spawner
-        + Storage
-        + Metrics,
+    E: commonware_runtime::Clock + GClock + Rng + CryptoRng + Spawner + Storage + Metrics,
     T: Strategy,
     C: Scheme,
 {
@@ -67,14 +60,7 @@ where
 
 impl<E, T, C> Engine<E, T, C>
 where
-    E: BufferPooler
-        + commonware_runtime::Clock
-        + GClock
-        + Rng
-        + CryptoRng
-        + Spawner
-        + Storage
-        + Metrics,
+    E: commonware_runtime::Clock + GClock + Rng + CryptoRng + Spawner + Storage + Metrics,
     T: Strategy,
     C: Scheme,
 {
@@ -95,6 +81,8 @@ where
         // Create marshal
         let provider = ConstantProvider::new(scheme);
         let epocher = FixedEpocher::new(EPOCH_LENGTH);
+        let genesis = Block::genesis();
+        let genesis_digest = genesis.digest();
         let (marshal, mailbox, floor) = MarshalActor::init(
             context.child("marshal"),
             finalizations_by_height,
@@ -102,7 +90,7 @@ where
             marshal::Config {
                 provider,
                 epocher,
-                start: marshal::Start::Genesis(Block::genesis()),
+                start: marshal::Start::Genesis(Digested::precomputed(genesis, genesis_digest)),
                 partition_prefix: "follower-marshal".to_string(),
                 mailbox_size,
                 view_retention: VIEW_RETENTION_TIMEOUT,
@@ -127,7 +115,11 @@ where
             marshal_mailbox: mailbox.clone(),
             mailbox_size,
         };
-        (engine, mailbox, floor.height())
+        (
+            engine,
+            mailbox,
+            floor.processed().map(|processed| processed.height()),
+        )
     }
 
     /// Start the [Engine].
@@ -174,7 +166,7 @@ mod tests {
 
     async fn start_engine_with_handler(
         context: commonware_runtime::deterministic::Context,
-        scheme: alto_types::VrfScheme,
+        scheme: alto_types::ConsensusScheme,
     ) -> handler::Handler<Digest> {
         let (engine, _, _) = Engine::new(
             context.child("engine"),
@@ -197,7 +189,7 @@ mod tests {
     }
 
     /// Verifies that marshal's Deliver handler rejects a finalization whose
-    /// threshold signature does not match the configured scheme. This is
+    /// certificate does not verify against the configured scheme. This is
     /// the resolver path's signature verification, as opposed to the feeder
     /// path tested in feeder::tests.
     #[test_traced]
@@ -224,14 +216,14 @@ mod tests {
 
             let accepted = response.await.expect("response dropped");
             assert!(
-                !accepted,
+                matches!(accepted, commonware_resolver::Outcome::Invalid),
                 "marshal should reject finalization with invalid signature"
             );
         });
     }
 
     /// Verifies that marshal's Deliver handler rejects a notarization whose
-    /// threshold signature does not match the configured scheme.
+    /// certificate does not verify against the configured scheme.
     #[test_traced]
     fn marshal_rejects_invalid_notarization_from_resolver() {
         let fixture = TestFixture::new();
@@ -256,7 +248,7 @@ mod tests {
 
             let accepted = response.await.expect("response dropped");
             assert!(
-                !accepted,
+                matches!(accepted, commonware_resolver::Outcome::Invalid),
                 "marshal should reject notarization with invalid signature"
             );
         });

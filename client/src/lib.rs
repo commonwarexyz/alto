@@ -1,7 +1,7 @@
 //! Interact with an `alto` indexer.
 
 use alto_types::Scheme;
-use commonware_cryptography::sha256::Digest;
+use commonware_cryptography::blake3::Digest;
 use commonware_formatting::hex;
 use commonware_parallel::Strategy;
 use std::sync::Arc;
@@ -201,8 +201,7 @@ pub struct Client<S: Strategy, C: Scheme> {
 #[cfg(test)]
 mod tests {
     use super::{ClientBuilder, Error};
-    use alto_types::{Identity, StandardScheme, NAMESPACE};
-    use commonware_math::algebra::CryptoGroup;
+    use alto_types::{ConsensusScheme, Identity, Scheme as _, NAMESPACE};
     use commonware_parallel::Sequential;
     use futures::StreamExt;
     use std::time::Duration;
@@ -219,11 +218,8 @@ mod tests {
             socket.get_mut().write_all(&frames).await.unwrap();
             socket.get_mut().shutdown().await.unwrap();
         });
-        let mut builder = ClientBuilder::new(
-            &format!("http://{addr}"),
-            StandardScheme::certificate_verifier(NAMESPACE, Identity::generator()),
-            Sequential,
-        );
+        let verifier = ConsensusScheme::certificate_verifier(NAMESPACE, Identity::default());
+        let mut builder = ClientBuilder::new(&format!("http://{addr}"), verifier, Sequential);
         if let Some(block_size) = block_size {
             builder = builder.with_block_size(block_size);
         }

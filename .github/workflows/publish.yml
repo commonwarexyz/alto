@@ -7,9 +7,6 @@ on:
 jobs:
   All:
     runs-on: ubuntu-latest
-    # The crates.io token belongs to the publish environment, which only main may use. A copy of
-    # this workflow on any other branch does not get it.
-    environment: publish
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4

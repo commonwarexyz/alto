@@ -36,6 +36,7 @@ name = "follower"
 path = "src/main.rs"
 
 [dev-dependencies]
+alto-types = { workspace = true, features = ["mocks"] }
 commonware-consensus = { workspace = true, features = ["mocks"] }
 commonware-cryptography = { workspace = true, features = ["mocks"] }
 tracing-subscriber = { workspace = true, features = ["fmt"] }

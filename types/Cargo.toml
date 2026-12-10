@@ -17,6 +17,10 @@ crate-type = ["rlib", "cdylib"]
 commonware-codec = { workspace = true }
 commonware-consensus = { workspace = true }
 commonware-cryptography = { workspace = true }
+commonware-cryptography-slh-dsa = { workspace = true }
+commonware-cryptography-wots-c = { workspace = true }
+commonware-formatting = { workspace = true }
+commonware-math = { workspace = true }
 commonware-utils = { workspace = true }
 commonware-parallel = { workspace = true }
 bytes =  { workspace = true }
@@ -34,4 +38,7 @@ features = ["wasm_js"]
 [dev-dependencies]
 commonware-consensus = { workspace = true, features = ["mocks"] }
 commonware-cryptography = { workspace = true, features = ["mocks"] }
-commonware-math = { workspace = true }
+
+[features]
+# Deterministic validator fixtures for tests.
+mocks = []
