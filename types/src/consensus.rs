@@ -117,7 +117,7 @@ pub fn registration_namespace() -> Vec<u8> {
 
 /// Consensus schemes whose certificates verify against the network's [Identity].
 pub trait Scheme:
-    SimplexScheme<Digest, PublicKey = PublicKey> + CertificateVerifier + Sized
+    SimplexScheme<Digest> + CertificateVerifier<PublicKey = PublicKey> + Sized
 {
     fn certificate_verifier(namespace: &[u8], identity: Identity) -> Self;
 }

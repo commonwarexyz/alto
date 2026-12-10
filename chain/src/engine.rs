@@ -227,7 +227,8 @@ where
                 ),
                 freezer_value_write_buffer: WRITE_BUFFER,
                 freezer_value_target_size: FREEZER_JOURNAL_TARGET_SIZE,
-                freezer_value_compression: FREEZER_JOURNAL_COMPRESSION,
+                // WOTS+C finalization certificates are pseudorandom BLAKE3 hashes (incompressible).
+                freezer_value_compression: None,
                 ordinal_partition: format!(
                     "{}-finalizations-by-height-ordinal",
                     cfg.partition_prefix
